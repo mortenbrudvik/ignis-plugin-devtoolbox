@@ -99,6 +99,23 @@ internal sealed record JsonOutcome(bool Ok, string Text, int Line, int Column);
 
 internal static class JsonTool
 {
+    /// <summary>The 1-based column in UTF-16 characters of a position the parser gave as a byte offset in its line.</summary>
+    private static int CharacterColumn(string json, int line, long bytePosition)
+    {
+        var start = 0;
+        for (var i = 0; i < line; i++)
+        {
+            var next = json.IndexOf('\n', start);
+            if (next < 0)
+                break;
+            start = next + 1;
+        }
+
+        var end = json.IndexOf('\n', start);
+        var bytes = Encoding.UTF8.GetBytes(json.Substring(start, (end < 0 ? json.Length : end) - start));
+        return Encoding.UTF8.GetCharCount(bytes, 0, (int)Math.Min(bytePosition, bytes.Length)) + 1;
+    }
+
     private const int MaxDepth = 256;
 
     public static JsonOutcome Format(string json, bool minify)
@@ -123,7 +140,13 @@ internal static class JsonTool
         }
         catch (JsonException e)
         {
-            return new JsonOutcome(false, e.Message, (int)(e.LineNumber ?? 0) + 1, (int)(e.BytePositionInLine ?? 0) + 1);
+            var line = (int)(e.LineNumber ?? 0);
+            return new JsonOutcome(false, e.Message, line + 1, CharacterColumn(json, line, e.BytePositionInLine ?? 0));
+        }
+        catch (InvalidOperationException)
+        {
+            // Parsed, but not writable: a string holds an unpaired surrogate escape. There is no position to name.
+            return new JsonOutcome(false, "a string has an unpaired surrogate (an escape such as \\ud800 on its own)", 0, 0);
         }
     }
 }
@@ -316,5 +339,27 @@ internal static class ColorTool
 
         int Round(double v) => (int)Math.Round(v, MidpointRounding.AwayFromZero);
         return (Round(h) % 360, Round(s * 100), Round(l * 100));
+    }
+}
+
+/// <summary>What a string costs on the wire once the SDK's JSON encoder has escaped it.</summary>
+internal static class WireSize
+{
+    public static int Of(string text)
+    {
+        // An upper bound of the default encoder's output (the SDK's): quote, angle brackets, ampersand, apostrophe, plus, backtick
+        // and every character past ASCII are written as \uXXXX (6 bytes; a surrogate pair is two of them).
+        long total = 0;
+        foreach (var c in text)
+        {
+            total += c switch
+            {
+                '\\' or '\n' or '\r' or '\t' or '\b' or '\f' => 2,
+                < ' ' or '"' or '<' or '>' or '&' or '\'' or '+' or '`' or >= '\u007f' => 6,
+                _ => 1,
+            };
+        }
+
+        return (int)Math.Min(total, int.MaxValue);
     }
 }

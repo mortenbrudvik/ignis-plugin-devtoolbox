@@ -31,8 +31,17 @@ internal sealed class SdkHostCalls(PluginHostServices host) : IHostCalls
 /// </summary>
 internal sealed class DevToolboxPlugin : IQueryHandler, IActionHandler, IPluginStartup
 {
-    /// <summary>Past this many characters a value is copied by the plugin: Ignis drops a result over 1 MB.</summary>
-    internal const int BuiltInCopyLimit = 200_000;
+    /// <summary>
+    /// Past this many encoded bytes in one result the copy is done by the plugin: Ignis drops a result over 1 MB (the SDK's
+    /// page size) without a word, and the built-in copy carries the whole value in the result.
+    /// </summary>
+    internal const int BuiltInRowLimit = 600_000;
+
+    /// <summary>The host's clipboard and paste calls are one message of at most 4 MB; past this a value is not tried.</summary>
+    internal const int HostMessageLimit = 3_500_000;
+
+    /// <summary>All remembered values together, as .NET strings (two bytes a character).</summary>
+    internal const long RememberedBytes = 32L * 1024 * 1024;
 
     internal const int PreviewLimit = 50_000;
 
@@ -62,6 +71,7 @@ internal sealed class DevToolboxPlugin : IQueryHandler, IActionHandler, IPluginS
     private readonly object _gate = new();
     private readonly Dictionary<string, string> _values = [];
     private readonly Queue<string> _order = new();
+    private long _remembered;
     private IHostCalls? _host;
     private IPluginLogger? _log;
     private int _queries;
@@ -241,7 +251,10 @@ internal sealed class DevToolboxPlugin : IQueryHandler, IActionHandler, IPluginS
         catch (Exception e) when (e is not OperationCanceledException)
         {
             _log?.Warn($"The clipboard could not be read: {e.Message}");
-            return [new Row("unreadable", "The clipboard could not be read", "Ignis needs the clipboard permission for this")];
+            // Ignis's own words ("The clipboard text is too large.", "The clipboard is busy.") say it better than a guess.
+            return e is PluginHostException { Message.Length: > 0 }
+                ? [new Row("unreadable", e.Message, $"Reading the clipboard for '{Keyword} json' failed")]
+                : [new Row("unreadable", "The clipboard could not be read", "Ignis needs the clipboard permission for this")];
         }
 
         if (string.IsNullOrWhiteSpace(clipboard))
@@ -250,7 +263,9 @@ internal sealed class DevToolboxPlugin : IQueryHandler, IActionHandler, IPluginS
         var minify = option == "min";
         var result = JsonTool.Format(clipboard, minify);
         if (!result.Ok)
-            return [new Row("invalid", $"Invalid JSON at line {result.Line}, column {result.Column}", "In the text on the clipboard")];
+            return [result.Line > 0
+                ? new Row("invalid", $"Invalid JSON at line {result.Line}, column {result.Column}", "In the text on the clipboard")
+                : new Row("invalid", $"Invalid JSON: {result.Text}", "In the text on the clipboard")];
 
         var title = minify
             ? $"Minified JSON · {result.Text.Length} characters"
@@ -283,18 +298,30 @@ internal sealed class DevToolboxPlugin : IQueryHandler, IActionHandler, IPluginS
         if (row.Value is not { } value)
             return new PluginResult(id, row.Title) { Subtitle = row.Subtitle };
 
+        if (WireSize.Of(value) > HostMessageLimit)
+        {
+            _log?.Warn($"A value of {value.Length} characters is too large for the host's clipboard and paste calls; it is only shown.");
+            return new PluginResult(id, $"Too large to copy: {value.Length.ToString("N0", CultureInfo.InvariantCulture)} characters")
+            {
+                Subtitle = row.Subtitle,
+            };
+        }
+
         Remember(id, value);
         var title = OneLine(value);
         var preview = row.Preview ?? (title == value ? null : value);
         if (preview is { Length: > PreviewLimit })
             preview = string.Concat(preview.AsSpan(0, PreviewLimit), "\n… (the preview is cut here; copy and paste use all of it)");
 
-        // A built-in copy is done by Ignis without a round trip; a huge value goes through the plugin instead.
-        var copy = value.Length > BuiltInCopyLimit
+        var resultTitle = row.Title == value ? title : row.Title;
+        var rowBytes = WireSize.Of(value) + WireSize.Of(preview ?? "") + WireSize.Of(resultTitle) + WireSize.Of(row.Subtitle ?? "") + 2_000;
+
+        // A built-in copy is done by Ignis without a round trip; a row that would not fit in one page goes through the plugin.
+        var copy = rowBytes > BuiltInRowLimit
             ? PluginAction.Custom("copy", "Copy") with { IsDefault = true, HideAtOnce = true }
             : PluginAction.Copy(value) with { IsDefault = true };
 
-        return new PluginResult(id, row.Title == value ? title : row.Title)
+        return new PluginResult(id, resultTitle)
         {
             Subtitle = row.Subtitle,
             PreviewText = preview,
@@ -308,8 +335,12 @@ internal sealed class DevToolboxPlugin : IQueryHandler, IActionHandler, IPluginS
         {
             _values[id] = value;
             _order.Enqueue(id);
-            while (_order.Count > RememberedValues)
-                _values.Remove(_order.Dequeue());
+            _remembered += (long)value.Length * 2;
+            while (_order.Count > RememberedValues || _remembered > RememberedBytes)
+            {
+                if (_values.Remove(_order.Dequeue(), out var dropped))
+                    _remembered -= (long)dropped.Length * 2;
+            }
         }
     }
 
@@ -326,13 +357,16 @@ internal sealed class DevToolboxPlugin : IQueryHandler, IActionHandler, IPluginS
                 continue;
             }
 
+            // Other control characters would be invisible or break the row: show their symbol (U+2400 and on).
+            var shown = c < ' ' ? (char)(0x2400 + c) : c == '\u007f' ? '\u2421' : c;
+
             if (gap)
             {
                 sb.Append(' ');
                 gap = false;
             }
 
-            sb.Append(c);
+            sb.Append(shown);
             if (sb.Length > TitleLimit)
                 return string.Concat(sb.ToString(0, TitleLimit), "…");
         }

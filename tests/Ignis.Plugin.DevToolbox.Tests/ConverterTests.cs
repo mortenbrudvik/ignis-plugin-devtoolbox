@@ -372,3 +372,34 @@ public class ColorToolTests
     [InlineData("red")]
     public void Invalid_colours_are_refused(string text) => ColorTool.TryParse(text, out _).ShouldBeFalse();
 }
+
+public class JsonErrorTests
+{
+    [Fact]
+    public void A_lone_surrogate_escape_is_invalid_not_an_exception()
+    {
+        var result = JsonTool.Format("{\"a\":\"\\ud800\"}", false);
+
+        result.Ok.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void The_column_counts_characters_not_bytes()
+    {
+        var ascii = JsonTool.Format("{\"abc\": }", false);
+        var wide = JsonTool.Format("{\"é😀\": }", false); // the same length in UTF-16 characters, 3 more bytes
+
+        ascii.Ok.ShouldBeFalse();
+        wide.Line.ShouldBe(ascii.Line);
+        wide.Column.ShouldBe(ascii.Column);
+    }
+
+    [Fact]
+    public void The_column_is_one_based_and_points_at_the_problem()
+    {
+        var result = JsonTool.Format("[1,\n  x]", false);
+
+        result.Line.ShouldBe(2);
+        result.Column.ShouldBe(3);
+    }
+}

@@ -8,6 +8,7 @@ internal sealed class FakeHost : IHostCalls
 {
     public string? Clipboard { get; set; }
     public bool ReadThrows { get; set; }
+    public Exception? ReadFails { get; set; }
     public bool PasteThrows { get; set; }
     public List<string> Pasted { get; } = [];
     public List<string> ClipboardWrites { get; } = [];
@@ -16,6 +17,8 @@ internal sealed class FakeHost : IHostCalls
     public Task<string?> GetClipboardTextAsync(CancellationToken ct)
     {
         Reads++;
+        if (ReadFails != null)
+            return Task.FromException<string?>(ReadFails);
         return ReadThrows ? Task.FromException<string?>(new InvalidOperationException("denied")) : Task.FromResult(Clipboard);
     }
 
@@ -133,13 +136,13 @@ public class PluginTests
     }
 
     [Fact]
-    public async Task The_paste_shortcut_is_one_the_sdk_accepts()
+    public async Task The_paste_shortcut_has_Alt_and_is_none_of_ignis_own_keys()
     {
         var rows = await Query(Plugin(), "md5 abc");
 
         var shortcut = Dtos(rows[0])[1].Shortcut!;
         shortcut.ShouldContain("Alt");
-        new[] { "Ctrl+V", "Ctrl+C", "Ctrl+A", "Alt+F4", "Alt+Space" }.ShouldNotContain(shortcut);
+        new[] { "Ctrl+V", "Ctrl+C", "Ctrl+A", "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+C", "Ctrl+Shift+E", "Ctrl+Shift+R", "Alt+F4", "Alt+Space", "F10", "Shift+F10" }.ShouldNotContain(shortcut);
     }
 
     [Fact]
@@ -298,16 +301,20 @@ public class PluginTests
     public async Task A_big_json_is_copied_by_the_plugin_and_its_preview_is_cut()
     {
         _host.Clipboard = "[" + string.Join(",", Enumerable.Range(0, 60_000).Select(i => "{\"id\":" + i + "}")) + "]";
+        var plugin = Plugin();
 
-        var rows = await Query(Plugin(), "json");
+        var rows = await Query(plugin, "json");
 
         var row = rows.ShouldHaveSingleItem();
         var actions = Dtos(row);
         actions[0].Kind.ShouldBeNull(); // a custom action, not the built-in copy (a result over 1 MB is dropped by Ignis)
         actions[0].Id.ShouldBe("copy");
         row.PreviewText!.Length.ShouldBeLessThan(120_000);
-        (await Plugin().InvokeAsync(new PluginActionRequest(row.Id, "copy"), CancellationToken.None)).ShouldBe(ActionOutcome.Hide);
+        (await plugin.InvokeAsync(new PluginActionRequest(row.Id, "copy"), CancellationToken.None)).ShouldBe(ActionOutcome.Hide);
+        _host.ClipboardWrites.ShouldHaveSingleItem().Length.ShouldBeGreaterThan(BigLimit);
     }
+
+    private const int BigLimit = 200_000;
 
     [Fact]
     public async Task The_big_copy_puts_the_whole_value_on_the_clipboard()
