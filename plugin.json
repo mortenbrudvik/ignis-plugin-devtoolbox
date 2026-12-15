@@ -2,7 +2,7 @@
   "id": "ignis.devtoolbox",
   "name": "Dev Toolbox",
   "description": "Developer helpers: GUIDs, hashes, Base64, URL encoding, JSON, timestamps and colours. Type 'dev'.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Morten Brudvik",
   "protocolVersion": 1,
   "minIgnisVersion": "2.2.0",

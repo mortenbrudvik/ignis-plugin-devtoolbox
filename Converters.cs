@@ -130,7 +130,7 @@ internal static class JsonTool
                 IndentSize = 2,
                 NewLine = "\n",
                 MaxDepth = MaxDepth,
-                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                Encoder = KeepUnicodeEncoder.Instance,
             }))
             {
                 doc.RootElement.WriteTo(writer);

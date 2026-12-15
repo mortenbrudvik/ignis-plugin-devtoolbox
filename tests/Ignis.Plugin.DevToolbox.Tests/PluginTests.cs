@@ -478,7 +478,7 @@ public class ManifestTests
         root.GetProperty("keyword").GetString().ShouldBe("dev");
         root.GetProperty("protocolVersion").GetInt32().ShouldBe(1);
         root.GetProperty("minIgnisVersion").GetString().ShouldBe("2.2.0");
-        root.GetProperty("version").GetString().ShouldBe("1.0.0");
+        root.GetProperty("version").GetString().ShouldBe("1.0.1");
         root.GetProperty("author").GetString().ShouldBe("Morten Brudvik");
         root.GetProperty("description").GetString().ShouldBe(
             "Developer helpers: GUIDs, hashes, Base64, URL encoding, JSON, timestamps and colours. Type 'dev'.");

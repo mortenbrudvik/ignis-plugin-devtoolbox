@@ -403,3 +403,24 @@ public class JsonErrorTests
         result.Column.ShouldBe(3);
     }
 }
+
+public class JsonUnicodeTests
+{
+    private const string Source = "{\"b\":1.50,\"a\":[1,2],\"ø\":\"🔥 𠀋 ø\\n\\\"q\\\"\\u0001\"}";
+
+    [Fact]
+    public void Formatting_keeps_characters_outside_the_bmp_as_themselves()
+    {
+        var text = JsonTool.Format(Source, false).Text;
+
+        text.ShouldContain("\"ø\": \"🔥 𠀋 ø\\n\\\"q\\\"\\u0001\"");
+        text.ShouldNotContain("\\uD8");
+        text.ShouldContain("1.50");
+    }
+
+    [Fact]
+    public void Minifying_keeps_characters_outside_the_bmp_as_themselves()
+    {
+        JsonTool.Format(Source, true).Text.ShouldBe(Source);
+    }
+}
